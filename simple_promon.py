@@ -6,8 +6,6 @@ Simple ProMon that definitely works
 import tkinter as tk
 from tkinter import ttk
 import psutil
-import sys
-import os
 
 class SimpleProMon:
     def __init__(self, root):
@@ -22,8 +20,11 @@ class SimpleProMon:
         
     def create_widgets(self):
         # Title
-        title = ttk.Label(self.root, text="🖥️ Simple ProMon - System Monitor", 
-                         font=('Arial', 14, 'bold'))
+        title = ttk.Label(
+            self.root,
+            text="Simple ProMon - System Monitor",
+            font=('Arial', 14, 'bold'),
+        )
         title.pack(pady=10)
         
         # Stats

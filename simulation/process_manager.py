@@ -14,24 +14,62 @@ class RealProcessManager:
         self.simulated_processes = []
         self.system_stats = {}
         self.next_sim_pid = 1
+        self.sample_interval = 0.15
+        self._latest_cpu_percent = 0.0
         
+    def _prime_cpu_stats(self):
+        """Prime psutil CPU measurements so subsequent reads are accurate."""
+        try:
+            psutil.cpu_percent(interval=None)
+            for proc in psutil.process_iter():
+                try:
+                    proc.cpu_percent(interval=None)
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                    continue
+        except Exception as e:
+            print(f"Error priming CPU stats: {e}")
+
+    def _capture_system_cpu(self):
+        """Capture system-wide CPU after priming delay."""
+        try:
+            self._latest_cpu_percent = psutil.cpu_percent(interval=None)
+        except Exception as e:
+            print(f"Error capturing CPU stats: {e}")
+            self._latest_cpu_percent = 0.0
+
     def scan_system_processes(self):
         """Scan and get all running system processes"""
         self.real_processes.clear()
         
         try:
-            for proc in psutil.process_iter(['pid', 'name', 'cpu_percent', 'memory_percent', 'status']):
+            for proc in psutil.process_iter(['pid', 'name', 'memory_percent', 'status']):
                 try:
                     process_info = proc.info
+                    cpu_percent = proc.cpu_percent(interval=None)
+                    memory_percent = process_info.get('memory_percent')
+                    if memory_percent is None:
+                        memory_percent = proc.memory_percent()
+                    try:
+                        memory_info = proc.memory_info()
+                        memory_mb = (memory_info.rss or 0) / (1024 * 1024)
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                        memory_mb = 0.0
+                    try:
+                        io_counters = proc.io_counters()
+                        disk_mb = (io_counters.read_bytes + io_counters.write_bytes) / (1024 * 1024)
+                    except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, AttributeError):
+                        disk_mb = 0.0
                     # Only add processes that we can access
                     self.real_processes.append({
                         'pid': process_info['pid'],
                         'name': process_info['name'],
-                        'cpu_percent': process_info['cpu_percent'] or 0,
-                        'memory_percent': process_info['memory_percent'] or 0,
-                        'status': process_info['status']
+                        'cpu_percent': cpu_percent or 0,
+                        'memory_percent': memory_percent or 0,
+                        'memory_mb': memory_mb,
+                        'disk_mb': disk_mb,
+                        'status': process_info.get('status', 'unknown')
                     })
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                     continue
                     
             # Update system statistics
@@ -46,7 +84,7 @@ class RealProcessManager:
         """Update system-wide statistics"""
         try:
             self.system_stats = {
-                'cpu_percent': psutil.cpu_percent(interval=0.1),
+                'cpu_percent': self._latest_cpu_percent,
                 'memory_percent': psutil.virtual_memory().percent,
                 'total_processes': len(self.real_processes),
                 'running_processes': len([p for p in self.real_processes if p.get('status') == 'running']),
@@ -138,6 +176,62 @@ class RealProcessManager:
     
     def refresh(self):
         """Refresh all process data"""
+        self._prime_cpu_stats()
+        time.sleep(self.sample_interval)
+        self._capture_system_cpu()
         self.scan_system_processes()
         self.create_simulation_processes()
         return self.real_processes, self.simulated_processes
+
+    # ------------------- process control (real OS) -------------------
+    def _get_psutil_process(self, pid: int):
+        try:
+            return psutil.Process(pid)
+        except (psutil.NoSuchProcess, psutil.ZombieProcess):
+            return None
+
+    def terminate_process(self, pid: int):
+        """Terminate a real OS process by PID."""
+        proc = self._get_psutil_process(pid)
+        if not proc:
+            return False
+        try:
+            proc.terminate()
+            proc.wait(timeout=3)
+            return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.TimeoutExpired):
+            return False
+
+    def kill_process(self, pid: int):
+        """Force-kill a real OS process by PID."""
+        proc = self._get_psutil_process(pid)
+        if not proc:
+            return False
+        try:
+            proc.kill()
+            proc.wait(timeout=3)
+            return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.TimeoutExpired):
+            return False
+
+    def suspend_process(self, pid: int):
+        """Suspend (pause) a real OS process by PID."""
+        proc = self._get_psutil_process(pid)
+        if not proc:
+            return False
+        try:
+            proc.suspend()
+            return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return False
+
+    def resume_process(self, pid: int):
+        """Resume a previously suspended process."""
+        proc = self._get_psutil_process(pid)
+        if not proc:
+            return False
+        try:
+            proc.resume()
+            return True
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return False
